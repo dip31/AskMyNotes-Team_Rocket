@@ -487,6 +487,10 @@ async function sendQuery(queryText) {
 
     // User message
     addMessage('user', queryText);
+    // If user manually typed (not voice), clear voice mode
+    if (!state.voiceMode) {
+        // Keep voiceMode as-is if already set by _processVoiceInput
+    }
 
     // Typing indicator
     const typingEl = document.createElement('div');
@@ -548,14 +552,16 @@ function addRefusalMessage(data) {
     const div = document.createElement('div');
     div.className = 'message assistant';
 
-    const matchClass = 'match-notfound';
     div.innerHTML = `
     <div class="message-bubble">
-      <div class="refusal-message">${escapeHtml(data.answer)}</div>
+      <div class="refusal-message">
+        ${escapeHtml(data.answer)}
+        <div class="refusal-subtext">No supporting content met the confidence threshold.</div>
+      </div>
       <div class="answer-meta">
-        <span class="meta-badge ${matchClass}">❌ ${data.retrieval_match_label || 'Not Found'}</span>
-        <span class="meta-badge" style="background:rgba(255,255,255,0.05);color:var(--text-muted)">Score: ${data.retrieval_match_score || 0}</span>
-        ${data.gate_fired ? `<span class="meta-badge" style="background:rgba(225,112,85,0.1);color:var(--accent-orange)">Gate: ${data.gate_fired}</span>` : ''}
+        <span class="meta-badge match-notfound">${data.retrieval_match_label || 'Not Found'}</span>
+        <span class="meta-badge" style="background:rgba(107,114,128,0.1);color:var(--text-muted)">Score: ${data.retrieval_match_score || 0}</span>
+        ${data.gate_fired ? `<span class="meta-badge" style="background:rgba(248,113,113,0.08);color:var(--error)">Gate: ${data.gate_fired}</span>` : ''}
       </div>
     </div>
   `;
@@ -566,7 +572,7 @@ function addRefusalMessage(data) {
     if (state.voiceMode) {
         const subject = state.subjects.find(s => s.id === state.activeSubjectId);
         speakRefusal(subject?.name);
-        state.voiceMode = false; // reset after speaking
+        // voiceMode stays true — follow-ups will also speak
     }
 }
 
@@ -583,8 +589,8 @@ function addAnswerMessage(data, subject) {
     if (data.citations && data.citations.length > 0) {
         citationsHtml = `
       <div class="citations">
-        <div class="citations-title">📎 Citations</div>
-        ${data.citations.map(c => `<span class="citation-item">📄 ${escapeHtml(c.filename)} • Page ${c.page} • Chunk #${c.chunk_index}</span>`).join('')}
+        <div class="citations-title">Citations</div>
+        ${data.citations.map(c => `<span class="citation-item">${escapeHtml(c.filename)} · p.${c.page} · chunk ${c.chunk_index}</span>`).join('')}
       </div>`;
     }
 
@@ -592,24 +598,25 @@ function addAnswerMessage(data, subject) {
     if (data.evidence_snippets && data.evidence_snippets.length > 0) {
         evidenceHtml = `
       <div class="evidence-section">
-        <div class="evidence-title">📖 Evidence Snippets</div>
+        <div class="evidence-title">Evidence from your notes</div>
         ${data.evidence_snippets.map(e => `<div class="evidence-snippet">${escapeHtml(e)}</div>`).join('')}
       </div>`;
     }
 
     div.innerHTML = `
     <div class="message-bubble">
+      ${data.teacher_acknowledgement ? `<div class="teacher-ack">${escapeHtml(data.teacher_acknowledgement)}</div>` : ''}
       <div class="answer-text">${escapeHtml(data.answer)}</div>
       <div class="answer-meta">
-        <span class="meta-badge ${matchClass}">📊 ${data.retrieval_match_label} (${data.retrieval_match_score})</span>
-        <span class="meta-badge grounding">🎯 ${data.grounding_percentage}% grounded</span>
-        <span class="meta-badge scope">🔒 ${data.subject_scope}</span>
+        <span class="meta-badge ${matchClass}">${data.retrieval_match_label} (${data.retrieval_match_score})</span>
+        <span class="meta-badge grounding">${data.grounding_percentage}% grounded</span>
+        <span class="meta-badge scope">${data.subject_scope}</span>
       </div>
       ${citationsHtml}
       ${evidenceHtml}
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="simplify-btn" onclick="simplifyLast()">✨ Simplify This</button>
-        <button class="tts-btn" onclick="speakAnswer()">🔊 Read Aloud</button>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">
+        <button class="simplify-btn" onclick="simplifyLast()">Simplify</button>
+        <button class="tts-btn" onclick="speakAnswer()">Read Aloud</button>
       </div>
     </div>
   `;
@@ -619,7 +626,7 @@ function addAnswerMessage(data, subject) {
     // Auto-speak if voice mode is active
     if (state.voiceMode) {
         speakAnswer();
-        state.voiceMode = false; // reset after speaking
+        // voiceMode stays true — follow-ups will also speak
     }
 }
 
@@ -675,7 +682,7 @@ async function simplifyLast() {
         // Auto-speak simplified answer if voice mode
         if (state.voiceMode) {
             speakSimplified(data.simplified_answer);
-            state.voiceMode = false;
+            // voiceMode stays true
         }
 
     } catch (e) {
@@ -833,92 +840,112 @@ function revealQuiz() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// VOICE (Web Speech API — Teacher Conversation Mode)
+// VOICE — Cloud-Grade (Whisper STT + ElevenLabs TTS)
 // ═══════════════════════════════════════════════════════════════════════
-let recognition = null;
-let synthesis = window.speechSynthesis;
-let _silenceTimer = null;        // debounce timer for end-of-speech
-let _fullTranscript = '';        // accumulated transcript across interim results
-const SILENCE_TIMEOUT_MS = 1500; // wait 1.5s of silence before submitting
+let _mediaRecorder = null;
+let _audioChunks = [];
+let _audioStream = null;
+let _currentAudio = null;       // Currently playing Audio element
+const RECORDING_SLICE_MS = 2000; // Check for silence every 2s
 
 function setupVoice() {
-    if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
-        document.getElementById('mic-btn').title = 'Voice not supported in this browser';
-        return;
+    // Voice setup is now just checking that MediaRecorder is available
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        document.getElementById('mic-btn').title = 'Microphone not available in this browser';
     }
-
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    recognition = new SpeechRecognition();
-    recognition.continuous = true;          // ← FIX C: keep listening
-    recognition.interimResults = true;
-    recognition.lang = 'en-US';
-    recognition.maxAlternatives = 1;
-
-    recognition.onresult = (event) => {
-        // Build full transcript from ALL results
-        _fullTranscript = '';
-        for (let i = 0; i < event.results.length; i++) {
-            _fullTranscript += event.results[i][0].transcript;
-        }
-
-        // Show live transcript
-        const transcriptEl = document.getElementById('voice-transcript');
-        transcriptEl.textContent = _fullTranscript;
-        transcriptEl.style.display = 'block';
-
-        // Reset silence timer — user is still speaking
-        clearTimeout(_silenceTimer);
-
-        // Check if the latest result segment is final
-        const lastResult = event.results[event.results.length - 1];
-        if (lastResult.isFinal) {
-            // Start silence timer: if no new speech in SILENCE_TIMEOUT_MS, submit
-            _silenceTimer = setTimeout(() => {
-                const finalText = _fullTranscript.trim();
-                if (finalText) {
-                    _processVoiceInput(finalText);
-                }
-                stopListening();
-            }, SILENCE_TIMEOUT_MS);
-        }
-    };
-
-    recognition.onend = () => {
-        // If we're still in listening mode, restart (browser may stop early)
-        if (state.isListening) {
-            try { recognition.start(); } catch (e) { stopListening(); }
-        }
-    };
-
-    recognition.onerror = (e) => {
-        console.error('Speech recognition error:', e.error);
-        if (e.error === 'no-speech' || e.error === 'audio-capture') {
-            // Non-fatal — keep listening or fallback
-            if (state.isListening) {
-                try { recognition.start(); } catch (ex) { stopListening(); }
-            }
-        } else {
-            stopListening();
-            // Fallback to text silently
-            document.getElementById('query-input').focus();
-        }
-    };
 }
 
-function _processVoiceInput(text) {
-    // Check for voice commands
-    const lower = text.toLowerCase();
-    if (lower.includes('simplify that') || lower.includes('simplify this')) {
+async function startListening() {
+    // Cancel any playing TTS
+    stopSpeaking();
+
+    try {
+        _audioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+        // Prefer webm; fall back to whatever the browser supports
+        const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+            ? 'audio/webm;codecs=opus'
+            : 'audio/webm';
+
+        _mediaRecorder = new MediaRecorder(_audioStream, { mimeType });
+        _audioChunks = [];
+
+        _mediaRecorder.ondataavailable = (event) => {
+            if (event.data && event.data.size > 0) {
+                _audioChunks.push(event.data);
+            }
+        };
+
+        _mediaRecorder.onstop = async () => {
+            // Release mic immediately
+            _audioStream?.getTracks().forEach(t => t.stop());
+            _audioStream = null;
+
+            if (_audioChunks.length === 0) return;
+
+            const blob = new Blob(_audioChunks, { type: mimeType });
+            _audioChunks = [];
+
+            // Show processing state
+            const transcriptEl = document.getElementById('voice-transcript');
+            transcriptEl.textContent = '🔄 Transcribing…';
+
+            // Send to Whisper via server
+            const formData = new FormData();
+            formData.append('audio', blob, 'recording.webm');
+
+            try {
+                const res = await fetch(`${API}/api/voice/stt`, {
+                    method: 'POST',
+                    body: formData,
+                });
+                const data = await res.json();
+
+                if (data.success && data.transcript) {
+                    transcriptEl.textContent = data.transcript;
+                    _processVoiceInput(data.transcript);
+                } else {
+                    transcriptEl.textContent = '❌ Could not transcribe. Try again or type instead.';
+                    // Fallback to text input
+                    document.getElementById('query-input').focus();
+                }
+            } catch (e) {
+                console.error('STT error:', e);
+                transcriptEl.textContent = '❌ Voice service unavailable. Using text input.';
+                document.getElementById('query-input').focus();
+            }
+
+            // Hide transcript after delay
+            setTimeout(() => {
+                const el = document.getElementById('voice-transcript');
+                if (el && !state.isListening) el.style.display = 'none';
+            }, 3000);
+        };
+
+        // Start recording
+        _mediaRecorder.start();
+        state.isListening = true;
         state.voiceMode = true;
-        simplifyLast();
-    } else if (lower.includes('stop speaking') || lower.includes('stop talking')) {
-        stopSpeaking();
-    } else {
-        document.getElementById('query-input').value = text;
-        // Enable voice mode auto-speak for the response
-        state.voiceMode = true;
-        sendQuery(text);
+        document.getElementById('mic-btn').classList.add('listening');
+        document.getElementById('voice-transcript').style.display = 'block';
+        document.getElementById('voice-transcript').textContent = '🎙️ Listening… (click mic again to stop)';
+
+    } catch (e) {
+        console.error('Mic access denied or failed:', e);
+        document.getElementById('voice-transcript').style.display = 'block';
+        document.getElementById('voice-transcript').textContent = '❌ Microphone access denied. Please allow mic access.';
+        document.getElementById('query-input').focus();
     }
+}
+
+function stopListening() {
+    state.isListening = false;
+    document.getElementById('mic-btn').classList.remove('listening');
+
+    if (_mediaRecorder && _mediaRecorder.state === 'recording') {
+        _mediaRecorder.stop(); // triggers onstop → transcription
+    }
+    // Stream cleanup happens in onstop handler
 }
 
 function toggleListening() {
@@ -929,84 +956,138 @@ function toggleListening() {
     }
 }
 
-function startListening() {
-    if (!recognition) {
-        document.getElementById('query-input').focus();
-        return;
+function _processVoiceInput(text) {
+    const lower = text.toLowerCase();
+    if (lower.includes('simplify that') || lower.includes('simplify this')) {
+        state.voiceMode = true;
+        simplifyLast();
+    } else if (lower.includes('stop speaking') || lower.includes('stop talking')) {
+        stopSpeaking();
+    } else {
+        document.getElementById('query-input').value = text;
+        state.voiceMode = true;
+        sendQuery(text);
     }
-    // Cancel any ongoing TTS so the mic doesn't pick it up
+}
+
+// ── Teacher-Style Voice Output (Browser SpeechSynthesis) ────────────
+// Uses browser Web Speech API for zero-cost, reliable TTS.
+// Architecture is TTS-provider-agnostic: swap _ttsSpeak() to plug in
+// any cloud TTS (ElevenLabs, Google, Azure) later without changing
+// the speakAnswer / speakRefusal / speakSimplified callers.
+
+/**
+ * Low-level TTS primitive. Speaks one segment and resolves when done.
+ * Replace this function's internals to swap TTS providers.
+ */
+function _ttsSpeak(text, rate = 0.92) {
+    return new Promise((resolve) => {
+        if (!window.speechSynthesis || !text) { resolve(); return; }
+        const utt = new SpeechSynthesisUtterance(text);
+        utt.rate = rate;
+        utt.pitch = 1.0;
+        utt.volume = 1.0;
+        utt.onend = resolve;
+        utt.onerror = resolve; // Don't block chain on error
+        window.speechSynthesis.speak(utt);
+    });
+}
+
+/** Pause between speech segments (ms). */
+function _ttsPause(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+/**
+ * Speak a sequence of segments with pauses between them.
+ * Each segment: { text, rate?, pauseAfter? }
+ * Controlled pacing: ack → pause → explanation → pause → citation
+ */
+async function _speakSequence(segments) {
     stopSpeaking();
-
-    try {
-        _fullTranscript = '';
-        clearTimeout(_silenceTimer);
-        recognition.start();
-        state.isListening = true;
-        state.voiceMode = true;  // entering voice mode
-        document.getElementById('mic-btn').classList.add('listening');
-        document.getElementById('voice-transcript').style.display = 'block';
-        document.getElementById('voice-transcript').textContent = '🎙️ Listening…';
-    } catch (e) {
-        console.error('Failed to start listening:', e);
-    }
-}
-
-function stopListening() {
-    state.isListening = false;
-    clearTimeout(_silenceTimer);
-    _fullTranscript = '';
-    document.getElementById('mic-btn').classList.remove('listening');
-    try { recognition?.stop(); } catch (e) { }
-    // Hide transcript after a short delay
-    setTimeout(() => {
-        const el = document.getElementById('voice-transcript');
-        if (el && !state.isListening) {
-            el.style.display = 'none';
-        }
-    }, 2000);
-}
-
-// ── Teacher-Style Voice Output ───────────────────────────────────────
-// Every valid response MUST be spoken when in voice mode.
-
-function speak(text) {
-    if (!synthesis) return;
-    synthesis.cancel();
-    const utt = new SpeechSynthesisUtterance(text);
-    utt.rate = 0.95;
-    utt.pitch = 1;
-    utt.onend = () => { state.isSpeaking = false; };
     state.isSpeaking = true;
-    synthesis.speak(utt);
+    const indicator = document.getElementById('speaking-indicator');
+    if (indicator) indicator.classList.add('active');
+
+    for (const seg of segments) {
+        if (!state.isSpeaking) break; // User called stopSpeaking()
+        if (seg.text) {
+            await _ttsSpeak(seg.text, seg.rate || 0.92);
+        }
+        if (seg.pauseAfter && state.isSpeaking) {
+            await _ttsPause(seg.pauseAfter);
+        }
+    }
+
+    state.isSpeaking = false;
+    if (indicator) indicator.classList.remove('active');
 }
 
+/** Simple single-segment speak (for refusals, etc.) */
+function speak(text) {
+    if (!text) return;
+    _speakSequence([{ text, rate: 0.92 }]);
+}
+
+/**
+ * Speak a grounded answer with controlled pacing:
+ * 1. Teacher acknowledgement (warm, slightly faster) → 400ms pause
+ * 2. Main explanation (steady pace) → 300ms pause
+ * 3. Citation (calm, slightly slower)
+ */
 function speakAnswer() {
     if (!state.lastAnswer || !state.lastAnswer.answer_found) return;
     const subject = state.subjects.find(s => s.id === state.activeSubjectId);
-    const prefix = `Based on your ${subject?.name || ''} notes, here's what I found. `;
 
-    // Speak citations naturally
-    let citationSpeech = '';
+    const segments = [];
+
+    // 1. Acknowledgement
+    const ack = state.lastAnswer.teacher_acknowledgement
+        || `Based on your ${subject?.name || ''} notes, here's what I found.`;
+    segments.push({ text: ack, rate: 0.95, pauseAfter: 400 });
+
+    // 2. Main explanation
+    segments.push({ text: state.lastAnswer.answer, rate: 0.90, pauseAfter: 300 });
+
+    // 3. Citation
     if (state.lastAnswer.citations && state.lastAnswer.citations.length > 0) {
         const c = state.lastAnswer.citations[0];
-        citationSpeech = `, as stated on page ${c.page} of your notes.`;
+        segments.push({
+            text: `This is from page ${c.page} of ${c.filename}.`,
+            rate: 0.88,
+        });
     }
 
-    speak(prefix + state.lastAnswer.answer + citationSpeech);
+    _speakSequence(segments);
 }
 
 function speakRefusal(subjectName) {
-    speak(`I couldn't find that in your ${subjectName || ''} notes. Try rephrasing your question or checking if you've uploaded the relevant material.`);
+    _speakSequence([
+        { text: `I'm sorry.`, rate: 0.90, pauseAfter: 300 },
+        { text: `I couldn't find that in your ${subjectName || ''} notes.`, rate: 0.90, pauseAfter: 200 },
+        { text: `Try rephrasing your question, or check if you've uploaded the relevant material.`, rate: 0.92 },
+    ]);
 }
 
 function speakSimplified(text) {
     const subject = state.subjects.find(s => s.id === state.activeSubjectId);
-    speak(`Here's a simpler explanation from your ${subject?.name || ''} notes. ${text}`);
+    _speakSequence([
+        { text: `Here's a simpler explanation.`, rate: 0.95, pauseAfter: 350 },
+        { text: text, rate: 0.88 },
+    ]);
 }
 
 function stopSpeaking() {
-    if (synthesis) synthesis.cancel();
     state.isSpeaking = false;
+    const indicator = document.getElementById('speaking-indicator');
+    if (indicator) indicator.classList.remove('active');
+    if (_currentAudio) {
+        _currentAudio.pause();
+        _currentAudio = null;
+    }
+    if (window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+    }
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1105,6 +1186,7 @@ document.addEventListener('DOMContentLoaded', () => {
         const input = document.getElementById('query-input');
         const q = input.value.trim();
         if (q) {
+            state.voiceMode = false; // Manual text → no auto-speak
             sendQuery(q);
             input.value = '';
         }

@@ -1,33 +1,37 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="description" content="AskMyNotes — AI-powered study assistant that answers only from your uploaded notes with evidence-grounded responses." />
+  <meta name="description"
+    content="AskMyNotes — AI-powered study assistant that answers only from your uploaded notes with evidence-grounded responses." />
   <title>AskMyNotes — Study Copilot</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
+    rel="stylesheet" />
   <link rel="stylesheet" href="styles.css" />
 </head>
+
 <body>
   <div id="app">
     <!-- ── Top Bar ──────────────────────────────────── -->
     <header id="topbar">
       <div class="topbar-left">
         <div class="logo">
-          <span class="logo-icon">📚</span>
+          <span class="logo-icon">◆</span>
           <h1>AskMyNotes</h1>
         </div>
         <span class="tagline">Evidence-grounded study copilot</span>
       </div>
       <div class="topbar-right">
         <div id="streak-badge" class="gamification-badge" title="Study streak">
-          <span class="badge-icon">🔥</span>
+          <span class="badge-icon">●</span>
           <span id="streak-count">0</span>
         </div>
         <div id="xp-badge" class="gamification-badge" title="Experience points">
-          <span class="badge-icon">⭐</span>
           <span id="xp-count">0</span> XP
         </div>
         <div id="level-badge" class="gamification-badge level" title="Current level">
@@ -42,7 +46,7 @@
         <!-- Subject Management -->
         <section class="sidebar-section">
           <h2 class="section-title">
-            <span>📂</span> Subjects
+            <span>⊞</span> Subjects
             <span class="subject-count" id="subject-counter">0/3</span>
           </h2>
           <div id="subject-list" class="subject-list"></div>
@@ -54,11 +58,11 @@
 
         <!-- File Upload -->
         <section class="sidebar-section" id="upload-section" style="display: none;">
-          <h2 class="section-title"><span>📄</span> Upload Notes</h2>
+          <h2 class="section-title"><span>↑</span> Upload Notes</h2>
           <div id="upload-zone" class="upload-zone">
             <input type="file" id="file-input" accept=".pdf,.txt,.text" hidden />
             <div class="upload-content" id="upload-content">
-              <span class="upload-icon">📤</span>
+              <span class="upload-icon">⬆</span>
               <p>Drop PDF/TXT here or <strong>click to browse</strong></p>
             </div>
             <!-- Animated pipeline -->
@@ -90,7 +94,7 @@
 
         <!-- Gamification Panel -->
         <section class="sidebar-section">
-          <h2 class="section-title"><span>🏆</span> Achievements</h2>
+          <h2 class="section-title"><span>▲</span> Achievements</h2>
           <div id="badges-panel" class="badges-panel"></div>
           <div class="xp-progress">
             <div class="xp-bar">
@@ -102,11 +106,11 @@
 
         <!-- Study Planning -->
         <section class="sidebar-section">
-          <h2 class="section-title"><span>📅</span> Study Planner</h2>
+          <h2 class="section-title"><span>◷</span> Study Planner</h2>
           <div id="study-calendar" class="study-calendar"></div>
           <div id="pomodoro" class="pomodoro">
             <span id="pomodoro-time">25:00</span>
-            <button id="pomodoro-btn" class="btn btn-sm btn-outline">▶ Start Focus</button>
+            <button id="pomodoro-btn" class="btn btn-sm btn-outline">Start Focus</button>
           </div>
         </section>
       </aside>
@@ -115,9 +119,9 @@
       <div id="content">
         <!-- Mode tabs -->
         <div class="mode-tabs">
-          <button class="mode-tab active" data-mode="chat" id="tab-chat">💬 Ask</button>
-          <button class="mode-tab" data-mode="study" id="tab-study">📝 Study</button>
-          <button class="mode-tab" data-mode="analytics" id="tab-analytics">📊 Analytics</button>
+          <button class="mode-tab active" data-mode="chat" id="tab-chat">Ask</button>
+          <button class="mode-tab" data-mode="study" id="tab-study">Study</button>
+          <button class="mode-tab" data-mode="analytics" id="tab-analytics">Analytics</button>
         </div>
 
         <!-- Active subject badge -->
@@ -131,8 +135,9 @@
         <div id="chat-view" class="view active">
           <div id="chat-messages" class="chat-messages">
             <div class="welcome-card">
-              <h2>👋 Welcome to AskMyNotes</h2>
-              <p>Upload your notes and ask questions. I'll answer <strong>only</strong> from your materials — with citations, evidence, and honest confidence scores.</p>
+              <h2>AskMyNotes</h2>
+              <p>Upload your study notes and ask questions. Answers come <strong>only</strong> from your materials —
+                with citations, evidence, and confidence scores.</p>
               <div class="welcome-steps">
                 <div class="ws"><span>1</span> Create a subject</div>
                 <div class="ws"><span>2</span> Upload PDF/TXT notes</div>
@@ -143,6 +148,14 @@
 
           <!-- Input area -->
           <div class="chat-input-area">
+            <!-- Speaking indicator -->
+            <div id="speaking-indicator" class="speaking-indicator">
+              <div class="speaking-waveform">
+                <span></span><span></span><span></span><span></span><span></span>
+              </div>
+              <span>Speaking…</span>
+              <button class="speaking-stop" onclick="stopSpeaking()" title="Stop">■</button>
+            </div>
             <div class="input-row">
               <button id="mic-btn" class="mic-btn" title="Voice input">
                 <span class="mic-icon">🎤</span>
@@ -160,14 +173,14 @@
         <!-- ── Study Mode ────────────────────────────── -->
         <div id="study-view" class="view">
           <div class="study-header">
-            <h2>📝 Study Mode</h2>
+            <h2>Study Mode</h2>
             <p>Test your knowledge with questions generated from your notes</p>
             <button id="generate-quiz-btn" class="btn btn-primary" disabled>Generate Quiz</button>
           </div>
           <div id="quiz-container" class="quiz-container"></div>
           <div id="quiz-results" class="quiz-results" style="display: none;">
             <div class="results-card">
-              <h3>Quiz Complete!</h3>
+              <h3>Quiz Complete</h3>
               <div id="quiz-score" class="quiz-score"></div>
               <button id="retry-quiz-btn" class="btn btn-outline">Try Again</button>
             </div>
@@ -178,19 +191,19 @@
         <div id="analytics-view" class="view">
           <div class="analytics-grid">
             <div class="analytics-card">
-              <h3>📊 Subject Progress</h3>
+              <h3>Subject Progress</h3>
               <div id="subject-progress" class="progress-bars"></div>
             </div>
             <div class="analytics-card">
-              <h3>📈 Quiz Performance</h3>
+              <h3>Quiz Performance</h3>
               <div id="quiz-trend" class="chart-area"></div>
             </div>
             <div class="analytics-card">
-              <h3>🔥 Weakness Areas</h3>
+              <h3>Weakness Areas</h3>
               <div id="weakness-heatmap" class="heatmap"></div>
             </div>
             <div class="analytics-card">
-              <h3>🧠 Knowledge Retention</h3>
+              <h3>Knowledge Retention</h3>
               <div id="retention-predictor" class="retention"></div>
             </div>
           </div>
@@ -202,8 +215,9 @@
     <div id="leaderboard-modal" class="modal" style="display: none;">
       <div class="modal-content">
         <div class="modal-header">
-          <h2>🏅 Leaderboard</h2>
-          <button class="modal-close" onclick="document.getElementById('leaderboard-modal').style.display='none'">&times;</button>
+          <h2>Leaderboard</h2>
+          <button class="modal-close"
+            onclick="document.getElementById('leaderboard-modal').style.display='none'">&times;</button>
         </div>
         <div id="leaderboard-body" class="leaderboard-body"></div>
       </div>
@@ -212,4 +226,5 @@
 
   <script src="app.js"></script>
 </body>
+
 </html>

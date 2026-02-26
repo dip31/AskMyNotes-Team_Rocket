@@ -14,6 +14,9 @@ from ingestion import ingest_document, get_subject_stats
 from query_engine import query as run_query, clear_conversation_state
 from study_engine import generate_study_questions
 from simplify_engine import simplify_answer
+from voice_stt import transcribe
+from voice_tts import synthesize
+from intent_framer import detect_intent
 
 app = FastAPI(title="AskMyNotes RAG Service", version="1.0.0")
 
@@ -80,6 +83,12 @@ def query_endpoint(req: QueryRequest):
             user_query=req.query,
             conversation_history=req.conversation_history,
         )
+
+        # Add teacher framing (intent detection — zero latency)
+        intent_data = detect_intent(req.query)
+        result["teacher_acknowledgement"] = intent_data["acknowledgement"]
+        result["intent"] = intent_data["intent"]
+
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -145,6 +154,38 @@ def stats_endpoint(subject_id: str):
         return get_subject_stats(subject_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── Voice STT (Whisper) ───────────────────────────────────────────────
+
+@app.post("/py/voice/stt")
+async def voice_stt(file: UploadFile = File(...)):
+    """Transcribe audio using Groq's Whisper API."""
+    try:
+        audio_bytes = await file.read()
+        result = transcribe(audio_bytes, filename=file.filename or "recording.webm")
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ── Voice TTS (ElevenLabs) ────────────────────────────────────────────
+
+class TTSRequest(BaseModel):
+    text: str
+
+@app.post("/py/voice/tts")
+def voice_tts(req: TTSRequest):
+    """Synthesize text to speech using ElevenLabs."""
+    from fastapi.responses import Response as RawResponse
+    result = synthesize(req.text)
+    if not result["success"]:
+        raise HTTPException(status_code=500, detail=result.get("error", "TTS failed"))
+    return RawResponse(
+        content=result["audio"],
+        media_type="audio/mpeg",
+        headers={"Content-Disposition": "inline; filename=speech.mp3"},
+    )
 
 
 # ── Delete Subject Data ───────────────────────────────────────────────

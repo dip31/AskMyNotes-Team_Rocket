@@ -1,63 +1,45 @@
-# AskMyNotes — Feature Status
+# AskMyNotes — Feature Status Tracker
 
-This document tracks all requested features, identifying which are fully integrated and which remain to be implemented.
+## 🟢 Fully Implemented (Production-Ready locally)
 
-## ✅ Fully Integrated Features
+### 1. Document Ingestion & RAG Infrastructure
+- **PDF & TXT Parsing**: Uses PyMuPDF (`fitz`) to accurately extract text and page numbers from uploaded documents.
+- **Subject Isolation**: Strictly limits workspaces to 3 subjects, with completely isolated FAISS local indexes and metadata per subject.
+- **Heading-Aware Chunking**: Intelligently detects headings (e.g., "Principle of Superposition", "1.2 Topic") and merges them with their ensuing paragraph before LlamaIndex `SentenceSplitter` processes them. This prevents headings from being severed from their definitions and causing false retrieval failures.
+- **Local Vector DB**: Uses completely local, zero-cost `FAISS` and `SentenceTransformers` (`all-MiniLM-L6-v2`) to embed chunks and perform fast asynchronous inner-product searches.
 
-### Core Backend & RAG
-- **Python RAG Service**: FastAPI application running on port 8000.
-- **Node.js API Layer**: Express controller running on port 3000.
-- **Document Ingestion**: Parsing of PDF and TXT files using PyMuPDF, chunking via LlamaIndex, and embedding via `all-MiniLM-L6-v2`.
-- **Subject Isolation (Hard Constraint)**: Exactly 3 allowed subjects. Each subject gets a physically separate FAISS index stored on disk to guarantee zero cross-contamination.
-- **Subject-Scoped Q&A**: Users can only query one subject at a time, and conversation memory resets on subject switch.
-- **Grounded Responses**: Every AI answer includes specific page/chunk citations, verbatim evidence snippets, a "retrieval match" score, and a grounding percentage.
-- **Strict "Not Found" Dual-Gate Refusal**: 
-  - *Gate 1 (Pre-LLM)*: If the top FAISS similarity score is < 0.45, it immediately refuses without querying the LLM. 
-  - *Gate 2 (Post-LLM)*: The LLM outputs an `answer_found` boolean. If false, it refuses.
-- **Simplify / Explain in Easier Language**: A dedicated endpoint that re-prompts the LLM to simplify the text while preserving citations. Uses `textstat` to verify the reading level actually decreased.
-- **Multi-Turn Conversation Memory**: Retains the last 4 conversation turns (8 messages) per subject.
+### 2. Conversational Pipeline & Query Engine
+- **Spell Correction & Normalization**: Uses `pyspellchecker` to silently fix misspelled words in queries *before* embedding, drastically improving accuracy. Ignores technical terms, proper nouns, and acronyms to prevent mangling valid jargon.
+- **Multi-Turn Conversation (Context Resolution)**: Persists up to 4 turns of memory. Uses structural rules (pronouns, length) to detect follow-ups, and expands queries with the previously "resolved concept" to simulate ChatGPT-like continuity without losing retrieval fidelity.
+- **Context-Anchored Retrieval**: When a follow-up is detected, FAISS search targets a ±2 chunk radius of the *previously retrieved* evidence before scanning the entire document.
+- **Dual-Gate Refusal System**:
+  - *Gate-1 (Pre-LLM)*: Strict cosine similarity threshold (0.45). If initial retrieval fails, performs a smart retry with an expanded query before definitively refusing.
+  - *Gate-2 (Post-LLM)*: LLM-enforced verification that the generated answer does not hallucinate beyond the provided evidence chunks.
 
-### Study & Interactive Modes
-- **Study Mode**: Auto-generates 5 Multiple Choice Questions (with correct answers marked) and 3 Short Answer Questions based solely on the ingested notes. All questions are fully cited.
-- **Voice I/O Phase 2**: 
-  - Voice Input via Web Speech API with pulsing mic animation.
-  - Voice Output (Teacher persona) via Web Speech Synthesis API.
-  - "Simplify that" voice trigger.
+### 3. Voice I/O (Teacher Conversation Mode)
+- **Continuous Listening**: Uses Web Speech API with `continuous = true` and a 1.5s silence debounce to capture full utterances without prematurely cutting off mid-sentence.
+- **Auto-Speak (TTS)**: Every system response is spoken aloud with teacher-style framing ("Based on your Physics notes..."). Seamlessly handles graceful refusals and cited explanations.
+- **Voice Commands**: Integrated intent detection for actions like "simplify this", "simplify that", and "stop speaking".
 
-### UI, Gamification & Planning (Frontend-First via LocalStorage)
-- **Premium UI**: Dark mode, glassmorphism, animated ingestion pipeline (Parse → Chunk → Embed → Ready).
-- **XP, Levels & Streaks**: Auto-calculates XP for uploads, quizzes, and answers. Tracks daily streaks and levels (Freshman → Scholar → Topper → Legend).
-- **Badges & Achievements**: Visual badges for First Upload, 7-Day Streak, Perfect Quiz, Night Owl, Note Master, etc.
-- **Study Calendar**: GitHub-style activity grid showing recent study frequency.
-- **Pomodoro Timer**: Functional 25-minute timer with browser notifications.
-- **Analytics Dashboard**: Tracks subject chunk progress, recent quiz performance trends, and estimates a heuristic "Knowledge Retention" percentage based on streak data.
+### 4. Learner & Gamification Experience
+- **Study Mode**: Dynamically generates targeted MCQs and Short Answer questions by taking a broad sample of the active FAISS index. Grades answers instantly upon submission.
+- **Simplify Engine**: Leverages `textstat` to measure reading levels, instructing the LLM to rewrite complex answers to a lower grade level on demand, whilst measuring and reporting the readability improvement.
+- **Analytics & Gamification**: LocalStorage-backed tracking of XP, levels (Freshman -> Legend), 7-day streaks, total upload chunks, and dynamic badge unlocks. Includes a weakness heatmap and 28-day study calendar.
+- **Pomodoro Timer**: Embedded 25-minute focus timer.
 
 ---
 
-## ⏳ Remaining / Partial Features
+## 🟡 Partially Implemented (Functional but localized)
 
-While the core functionality is complete, the following "Phase 6/7" AI enhancements and global features are either placeholders or not yet implemented:
+- **Scalable Data Persistence**: Gamification, analytics, and subject state currently live in the browser's `localStorage` and local in-memory Node/Python variables. This is perfect for a local assistant but needs a real DB (PostgreSQL / MongoDB) for true multi-device cloud scaling.
+- **Error Handling on Port Conflicts**: Node gracefully catches `EADDRINUSE` but on Windows, strict terminal locking can sometimes generate unhandled exit codes (like `58`) if the user attempts to run a second instance.
 
-1. **Global Leaderboard**
-   - *Current State*: The UI has a leaderboard modal, but scoring is completely local (`localStorage`).
-   - *Required*: A centralized backend database (e.g., PostgreSQL or MongoDB) to aggregate users' XP and rank them globally.
+---
 
-2. **Concept-Level Weakness Heatmap**
-   - *Current State*: The UI displays a placeholder suggesting the user review missed questions, but it does not map errors to specific semantic "concepts."
-   - *Required*: An AI pass that tags missed quiz questions with specific topics to generate a real heatmap.
+## 🔴 Remaining to Integrate (Future Scope / Phase 2)
 
-3. **Adaptive Quiz Difficulty**
-   - *Current State*: Quizzes are generated using a standard prompt over a broad set of chunks without considering past user performance.
-   - *Required*: Tracking user accuracy per chunk/topic and injecting difficulty modifiers into the LLM study prompt.
-
-4. **"Teach Me" (Feynman Technique)**
-   - *Current State*: Not implemented.
-   - *Required*: A new conversational mode where the user speaks/types an explanation, and the LLM compares it against the FAISS chunks to highlight gaps or inaccuracies.
-
-5. **Concept Dependency Graph**
-   - *Current State*: Not implemented.
-   - *Required*: A background job that runs across all ingested chunks to extract nodes and edges for visualizing how concepts in the notes relate.
-
-6. **Spaced Repetition Scheduling**
-   - *Current State*: Not implemented.
-   - *Required*: Storing individual flashcards/questions in a database with SuperMemo-2 (SM-2) or similar intervals.
+- **Authentication & Multi-Tenant Architecture**: Login system (JWT / OAuth). Currently, the system assumes a single local user. Setting up isolated storage per `user_id` is required for production SaaS.
+- **Streaming Responses**: Due to the strict multi-step gating and citation requirements in Phase 1, answers are returned synchronously. Streaming tokens directly to the frontend (SSE) while preserving citations would heavily improve perceived speed.
+- **Cloud Vector DB**: Migrating `FAISS` to a managed database like Pinecone or Weaviate for massive horizontal scale.
+- **Image/Diagram Extraction**: Currently, PyMuPDF only parses text. Integrating a multimodal vision layer (like `llama-3.2-11b-vision` or OCR) to parse formulas and charts from PDFs.
+- **Cloud TTS/STT APIs**: Replacing browser Web Speech APIs with Whisper (listening) and ElevenLabs (speaking) for broadcast-quality AI voices across all devices, bypassing browser inconsistencies.

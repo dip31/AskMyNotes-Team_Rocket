@@ -34,10 +34,11 @@ const upload = multer({
   limits: { fileSize: 50 * 1024 * 1024 }, // 50MB
   fileFilter: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
-    if ([".pdf", ".txt", ".text"].includes(ext)) {
+    // Accept documents (PDF/TXT) and audio (for voice STT)
+    if ([".pdf", ".txt", ".text", ".webm", ".wav", ".mp3", ".ogg", ".m4a"].includes(ext)) {
       cb(null, true);
     } else {
-      cb(new Error("Only PDF and TXT files are supported"));
+      cb(new Error("Unsupported file type"));
     }
   },
 });
@@ -246,6 +247,58 @@ app.get("/api/stats/:subjectId", async (req, res) => {
       `${PYTHON_SERVICE}/py/stats/${req.params.subjectId}`
     );
     res.json(pyRes.data);
+  } catch (e) {
+    const msg = e.response?.data?.detail || e.message;
+    res.status(500).json({ error: msg });
+  }
+});
+
+// ── Voice STT (Whisper via Python) ──────────────────────────────────
+
+app.post("/api/voice/stt", upload.single("audio"), async (req, res) => {
+  if (!req.file) {
+    return res.status(400).json({ error: "No audio file provided" });
+  }
+
+  try {
+    const formData = new FormData();
+    formData.append("file", fs.createReadStream(req.file.path), {
+      filename: req.file.originalname || "recording.webm",
+      contentType: req.file.mimetype || "audio/webm",
+    });
+
+    const pyRes = await axios.post(`${PYTHON_SERVICE}/py/voice/stt`, formData, {
+      headers: formData.getHeaders(),
+      timeout: 30000,
+    });
+
+    res.json(pyRes.data);
+  } catch (e) {
+    const msg = e.response?.data?.detail || e.message;
+    res.status(500).json({ error: msg, success: false, transcript: "" });
+  } finally {
+    fs.unlink(req.file.path, () => { });
+  }
+});
+
+// ── Voice TTS (ElevenLabs via Python) ───────────────────────────────
+
+app.post("/api/voice/tts", async (req, res) => {
+  const { text } = req.body;
+  if (!text || !text.trim()) {
+    return res.status(400).json({ error: "text is required" });
+  }
+
+  try {
+    const pyRes = await axios.post(
+      `${PYTHON_SERVICE}/py/voice/tts`,
+      { text: text.trim() },
+      { responseType: "arraybuffer", timeout: 30000 }
+    );
+
+    res.set("Content-Type", "audio/mpeg");
+    res.set("Content-Disposition", "inline; filename=speech.mp3");
+    res.send(Buffer.from(pyRes.data));
   } catch (e) {
     const msg = e.response?.data?.detail || e.message;
     res.status(500).json({ error: msg });

@@ -46,3 +46,12 @@ def get_retrieval_label(score: float) -> str:
 # ── Refusal Message ──────────────────────────────────────────────────
 def get_refusal_message(subject_name: str) -> str:
     return f"Not found in your notes for {subject_name}"
+
+# ── Cloud Voice ──────────────────────────────────────────────────────
+# Whisper STT — uses Groq's whisper-large-v3 (reuses GROQ_API_KEY)
+WHISPER_MODEL = "whisper-large-v3"
+
+# ElevenLabs TTS
+ELEVENLABS_API_KEY = os.getenv("ELEVENLABS_API_KEY", "")
+ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "21m00Tcm4TlvDq8ikWAM")  # "Rachel"
+ELEVENLABS_MODEL = "eleven_monolingual_v1"
