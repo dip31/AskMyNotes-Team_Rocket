@@ -17,6 +17,7 @@ const state = {
     quizRevealed: false,
     isListening: false,
     isSpeaking: false,
+    voiceMode: false,        // true when user is interacting via voice
     lastAnswer: null,        // for simplify
     pomodoroInterval: null,
     pomodoroSeconds: 25 * 60,
@@ -561,10 +562,11 @@ function addRefusalMessage(data) {
     msgs.appendChild(div);
     msgs.scrollTop = msgs.scrollHeight;
 
-    // TTS for refusal
-    if (state.isSpeaking || state.autoSpeak) {
+    // TTS for refusal — always speak in voice mode
+    if (state.voiceMode) {
         const subject = state.subjects.find(s => s.id === state.activeSubjectId);
-        speak(`I couldn't find that in your ${subject?.name || ''} notes`);
+        speakRefusal(subject?.name);
+        state.voiceMode = false; // reset after speaking
     }
 }
 
@@ -614,9 +616,10 @@ function addAnswerMessage(data, subject) {
     msgs.appendChild(div);
     msgs.scrollTop = msgs.scrollHeight;
 
-    // Auto-speak if voice mode
-    if (state.autoSpeak) {
+    // Auto-speak if voice mode is active
+    if (state.voiceMode) {
         speakAnswer();
+        state.voiceMode = false; // reset after speaking
     }
 }
 
@@ -668,6 +671,12 @@ async function simplifyLast() {
     `;
         msgs.appendChild(div);
         msgs.scrollTop = msgs.scrollHeight;
+
+        // Auto-speak simplified answer if voice mode
+        if (state.voiceMode) {
+            speakSimplified(data.simplified_answer);
+            state.voiceMode = false;
+        }
 
     } catch (e) {
         typingEl.remove();
@@ -824,10 +833,13 @@ function revealQuiz() {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// VOICE (Web Speech API)
+// VOICE (Web Speech API — Teacher Conversation Mode)
 // ═══════════════════════════════════════════════════════════════════════
 let recognition = null;
 let synthesis = window.speechSynthesis;
+let _silenceTimer = null;        // debounce timer for end-of-speech
+let _fullTranscript = '';        // accumulated transcript across interim results
+const SILENCE_TIMEOUT_MS = 1500; // wait 1.5s of silence before submitting
 
 function setupVoice() {
     if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
@@ -837,36 +849,76 @@ function setupVoice() {
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     recognition = new SpeechRecognition();
-    recognition.continuous = false;
+    recognition.continuous = true;          // ← FIX C: keep listening
     recognition.interimResults = true;
     recognition.lang = 'en-US';
+    recognition.maxAlternatives = 1;
 
     recognition.onresult = (event) => {
-        const transcript = Array.from(event.results)
-            .map(r => r[0].transcript)
-            .join('');
-        document.getElementById('voice-transcript').textContent = transcript;
-        document.getElementById('voice-transcript').style.display = 'block';
+        // Build full transcript from ALL results
+        _fullTranscript = '';
+        for (let i = 0; i < event.results.length; i++) {
+            _fullTranscript += event.results[i][0].transcript;
+        }
 
-        if (event.results[0].isFinal) {
-            // Check for "simplify that" command
-            if (transcript.toLowerCase().includes('simplify that') || transcript.toLowerCase().includes('simplify this')) {
-                simplifyLast();
-            } else {
-                document.getElementById('query-input').value = transcript;
-                sendQuery(transcript);
-            }
-            stopListening();
+        // Show live transcript
+        const transcriptEl = document.getElementById('voice-transcript');
+        transcriptEl.textContent = _fullTranscript;
+        transcriptEl.style.display = 'block';
+
+        // Reset silence timer — user is still speaking
+        clearTimeout(_silenceTimer);
+
+        // Check if the latest result segment is final
+        const lastResult = event.results[event.results.length - 1];
+        if (lastResult.isFinal) {
+            // Start silence timer: if no new speech in SILENCE_TIMEOUT_MS, submit
+            _silenceTimer = setTimeout(() => {
+                const finalText = _fullTranscript.trim();
+                if (finalText) {
+                    _processVoiceInput(finalText);
+                }
+                stopListening();
+            }, SILENCE_TIMEOUT_MS);
         }
     };
 
-    recognition.onend = () => stopListening();
+    recognition.onend = () => {
+        // If we're still in listening mode, restart (browser may stop early)
+        if (state.isListening) {
+            try { recognition.start(); } catch (e) { stopListening(); }
+        }
+    };
+
     recognition.onerror = (e) => {
         console.error('Speech recognition error:', e.error);
-        stopListening();
-        // Fallback to text
-        document.getElementById('query-input').focus();
+        if (e.error === 'no-speech' || e.error === 'audio-capture') {
+            // Non-fatal — keep listening or fallback
+            if (state.isListening) {
+                try { recognition.start(); } catch (ex) { stopListening(); }
+            }
+        } else {
+            stopListening();
+            // Fallback to text silently
+            document.getElementById('query-input').focus();
+        }
     };
+}
+
+function _processVoiceInput(text) {
+    // Check for voice commands
+    const lower = text.toLowerCase();
+    if (lower.includes('simplify that') || lower.includes('simplify this')) {
+        state.voiceMode = true;
+        simplifyLast();
+    } else if (lower.includes('stop speaking') || lower.includes('stop talking')) {
+        stopSpeaking();
+    } else {
+        document.getElementById('query-input').value = text;
+        // Enable voice mode auto-speak for the response
+        state.voiceMode = true;
+        sendQuery(text);
+    }
 }
 
 function toggleListening() {
@@ -882,12 +934,18 @@ function startListening() {
         document.getElementById('query-input').focus();
         return;
     }
+    // Cancel any ongoing TTS so the mic doesn't pick it up
+    stopSpeaking();
+
     try {
+        _fullTranscript = '';
+        clearTimeout(_silenceTimer);
         recognition.start();
         state.isListening = true;
+        state.voiceMode = true;  // entering voice mode
         document.getElementById('mic-btn').classList.add('listening');
         document.getElementById('voice-transcript').style.display = 'block';
-        document.getElementById('voice-transcript').textContent = 'Listening...';
+        document.getElementById('voice-transcript').textContent = '🎙️ Listening…';
     } catch (e) {
         console.error('Failed to start listening:', e);
     }
@@ -895,9 +953,21 @@ function startListening() {
 
 function stopListening() {
     state.isListening = false;
+    clearTimeout(_silenceTimer);
+    _fullTranscript = '';
     document.getElementById('mic-btn').classList.remove('listening');
     try { recognition?.stop(); } catch (e) { }
+    // Hide transcript after a short delay
+    setTimeout(() => {
+        const el = document.getElementById('voice-transcript');
+        if (el && !state.isListening) {
+            el.style.display = 'none';
+        }
+    }, 2000);
 }
+
+// ── Teacher-Style Voice Output ───────────────────────────────────────
+// Every valid response MUST be spoken when in voice mode.
 
 function speak(text) {
     if (!synthesis) return;
@@ -915,14 +985,23 @@ function speakAnswer() {
     const subject = state.subjects.find(s => s.id === state.activeSubjectId);
     const prefix = `Based on your ${subject?.name || ''} notes, here's what I found. `;
 
-    // Add citation info to speech
+    // Speak citations naturally
     let citationSpeech = '';
     if (state.lastAnswer.citations && state.lastAnswer.citations.length > 0) {
         const c = state.lastAnswer.citations[0];
-        citationSpeech = ` As stated on page ${c.page} of your notes.`;
+        citationSpeech = `, as stated on page ${c.page} of your notes.`;
     }
 
     speak(prefix + state.lastAnswer.answer + citationSpeech);
+}
+
+function speakRefusal(subjectName) {
+    speak(`I couldn't find that in your ${subjectName || ''} notes. Try rephrasing your question or checking if you've uploaded the relevant material.`);
+}
+
+function speakSimplified(text) {
+    const subject = state.subjects.find(s => s.id === state.activeSubjectId);
+    speak(`Here's a simpler explanation from your ${subject?.name || ''} notes. ${text}`);
 }
 
 function stopSpeaking() {

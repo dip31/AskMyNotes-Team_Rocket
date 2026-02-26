@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from config import DATA_DIR
 from ingestion import ingest_document, get_subject_stats
-from query_engine import query as run_query
+from query_engine import query as run_query, clear_conversation_state
 from study_engine import generate_study_questions
 from simplify_engine import simplify_answer
 
@@ -127,6 +127,13 @@ def simplify_endpoint(req: SimplifyRequest):
         return result
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete("/py/conversation/{subject_id}")
+def clear_conversation(subject_id: str):
+    """Clear conversation state for a subject (called on subject switch)."""
+    clear_conversation_state(subject_id)
+    return {"status": "cleared", "subject_id": subject_id}
 
 
 # ── Subject Stats ─────────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 """Document ingestion pipeline: parse → chunk → embed → FAISS index."""
 
 import json
+import re
 import fitz  # PyMuPDF
 import faiss
 import numpy as np
@@ -74,15 +75,73 @@ def _parse_txt(file_path: str) -> list[dict]:
     }]
 
 
-# ── Chunking ──────────────────────────────────────────────────────────
+# ── Chunking (heading-aware) ──────────────────────────────────────────
+
+# Patterns that look like headings — these MUST stay attached to the body below them
+_HEADING_PATTERNS = [
+    re.compile(r"^\d+(\.\d+)*\s+\S"),          # "1.2 Topic Name"
+    re.compile(r"^[A-Z][A-Z\s]{4,}$"),          # "PRINCIPLE OF SUPERPOSITION"
+    re.compile(r"^[IVXLC]+\.\s+\S"),            # "III. Topic"
+    re.compile(r"^#{1,6}\s+\S"),                # Markdown headings
+    re.compile(r"^[A-Z][a-z]+(\s[A-Z][a-z]+)+\s*$"),  # "Principle Of Superposition"
+]
+
+
+def _is_heading(line: str) -> bool:
+    """Detect if a line looks like a section heading."""
+    stripped = line.strip()
+    if not stripped or len(stripped) > 120:
+        return False
+    # Very short lines in title-case (2–8 words) are likely headings
+    words = stripped.split()
+    if 2 <= len(words) <= 8 and stripped == stripped.title():
+        return True
+    for pat in _HEADING_PATTERNS:
+        if pat.match(stripped):
+            return True
+    return False
+
+
+def _merge_headings_with_body(text: str) -> str:
+    """
+    Pre-process page text so that heading lines are merged with their
+    following paragraph. This ensures SentenceSplitter never separates
+    a heading from its definition.
+
+    Example:
+        Principle of Superposition
+        The principle states that the net force...
+    Becomes:
+        Principle of Superposition: The principle states that the net force...
+    """
+    lines = text.split("\n")
+    merged = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        if _is_heading(line) and i + 1 < len(lines) and lines[i + 1].strip():
+            # Merge heading with next line using colon separator
+            merged.append(f"{line.strip()}: {lines[i + 1].strip()}")
+            i += 2
+        else:
+            merged.append(line)
+            i += 1
+    return "\n".join(merged)
+
 
 def _chunk_documents(pages: list[dict]) -> list[dict]:
-    """Chunk page texts using LlamaIndex SentenceSplitter, preserving metadata."""
+    """
+    Chunk page texts using heading-aware pre-processing + SentenceSplitter.
+    Headings are merged with their body text before splitting to prevent
+    heading/definition separation.
+    """
     splitter = SentenceSplitter(chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP)
     chunks = []
 
     for page_info in pages:
-        text = page_info["text"]
+        # Step 1: Merge headings with body text
+        text = _merge_headings_with_body(page_info["text"])
+        # Step 2: Split into chunks (headings are now part of body sentences)
         split_texts = splitter.split_text(text)
         for chunk_text in split_texts:
             chunks.append({

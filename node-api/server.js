@@ -43,8 +43,10 @@ const upload = multer({
 });
 
 // ── In-memory state ──────────────────────────────────────────────────
-const subjects = [];                    // { id, name, color, createdAt }
-const conversationMemory = {};          // subjectId → [{ query, answer }]
+const subjects = [];          // { id, name, color, createdAt }
+// Structured conversation state per subject — mirrors Python-side schema
+// Each turn: { user_query, resolved_concept, retrieved_chunk_ids, answer_summary }
+const conversationMemory = {};
 
 const COLORS = ["#6C5CE7", "#00B894", "#E17055"];
 
@@ -68,7 +70,7 @@ app.post("/api/subjects/create", (req, res) => {
     createdAt: new Date().toISOString(),
   };
   subjects.push(subject);
-  conversationMemory[subject.id] = [];
+  conversationMemory[subject.id] = [];   // empty structured turn list
   res.json(subject);
 });
 
@@ -128,7 +130,7 @@ app.post("/api/upload/:subjectId", upload.single("file"), async (req, res) => {
     res.status(500).json({ error: msg });
   } finally {
     // Clean up temp file
-    fs.unlink(req.file.path, () => {});
+    fs.unlink(req.file.path, () => { });
   }
 });
 
@@ -151,23 +153,27 @@ app.post("/api/query", async (req, res) => {
       subject_id: subject.id,
       subject_name: subject.name,
       query: query.trim(),
-      conversation_history: history.slice(-4),
+      // Pass last 4 structured turns for context window
+      conversation_history: (conversationMemory[subject_id] || []).slice(-4),
     });
 
-    // Store in conversation memory
-    if (!conversationMemory[subject_id]) {
-      conversationMemory[subject_id] = [];
+    // Persist the structured turn returned by Python
+    if (!conversationMemory[subject_id]) conversationMemory[subject_id] = [];
+    const data = pyRes.data;
+    if (data.answer_found) {
+      conversationMemory[subject_id].push({
+        user_query: query.trim(),
+        resolved_concept: data.resolved_concept || "",
+        retrieved_chunk_ids: (data.citations || []).map((c) => c.chunk_index),
+        answer_summary: (data.answer || "").slice(0, 200),
+      });
     }
-    conversationMemory[subject_id].push({
-      query: query.trim(),
-      answer: pyRes.data.answer || "",
-    });
-    // Keep only last 8 turns in memory
-    if (conversationMemory[subject_id].length > 8) {
-      conversationMemory[subject_id] = conversationMemory[subject_id].slice(-8);
+    // Keep only last 4 turns
+    if (conversationMemory[subject_id].length > 4) {
+      conversationMemory[subject_id] = conversationMemory[subject_id].slice(-4);
     }
 
-    res.json(pyRes.data);
+    res.json(data);
   } catch (e) {
     const msg = e.response?.data?.detail || e.message;
     res.status(500).json({ error: msg });
@@ -218,8 +224,17 @@ app.post("/api/simplify", async (req, res) => {
 
 // ── Clear Conversation Memory (on subject switch) ────────────────────
 
-app.post("/api/memory/clear/:subjectId", (req, res) => {
-  conversationMemory[req.params.subjectId] = [];
+app.post("/api/memory/clear/:subjectId", async (req, res) => {
+  const subjectId = req.params.subjectId;
+  conversationMemory[subjectId] = [];
+
+  // Also clear Python-side conversation state to keep both in sync
+  try {
+    await axios.delete(`${PYTHON_SERVICE}/py/conversation/${subjectId}`);
+  } catch (e) {
+    // Non-fatal if Python service is down
+  }
+
   res.json({ status: "cleared" });
 });
 
@@ -245,7 +260,20 @@ app.get("*", (req, res) => {
 
 // ── Start ────────────────────────────────────────────────────────────
 
-app.listen(PORT, () => {
+const server = app.listen(PORT, () => {
   console.log(`[AskMyNotes API] Running on http://localhost:${PORT}`);
   console.log(`[AskMyNotes API] Python service expected at ${PYTHON_SERVICE}`);
+});
+
+server.on("error", (err) => {
+  if (err.code === "EADDRINUSE") {
+    console.error(
+      `[AskMyNotes API] ERROR: Port ${PORT} is already in use.\n` +
+      `  Stop the existing process (find it with: netstat -ano | findstr :${PORT})\n` +
+      `  or set a different port: set PORT=3001 && node server.js`
+    );
+  } else {
+    console.error("[AskMyNotes API] Server error:", err.message);
+  }
+  process.exit(1);
 });

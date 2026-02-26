@@ -17,5 +17,8 @@ PyMuPDF==1.25.1
 # Readability
 textstat==0.7.4
 
+# Readability/spelling
+pyspellchecker==0.8.1
+
 # Env
 python-dotenv==1.0.1
